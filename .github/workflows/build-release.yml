@@ -135,6 +135,8 @@ jobs:
           {
             echo "CONFIG_TARGET_airoha=y"
             echo "CONFIG_TARGET_airoha_${SUBTARGET}=y"
+            echo "CONFIG_TARGET_MULTI_PROFILE=y"
+            echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"
             echo "CONFIG_TARGET_DEVICE_airoha_${SUBTARGET}_DEVICE_${DEVICE}=y"
             echo "CONFIG_TARGET_DEVICE_PACKAGES_airoha_${SUBTARGET}_DEVICE_${DEVICE}=\"\""
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y"
@@ -151,13 +153,16 @@ jobs:
           make defconfig
 
           echo "=== Device / target ==="
-          grep -E "^CONFIG_TARGET_(airoha|DEVICE_airoha_${SUBTARGET}_DEVICE_${DEVICE})=" .config
+          grep -E "^CONFIG_TARGET_(airoha|MULTI_PROFILE|PER_DEVICE_ROOTFS|DEVICE_airoha_${SUBTARGET}_DEVICE_${DEVICE})=" .config || true
           echo "=== Plugin symbols ==="
           grep -E "^CONFIG_PACKAGE_(luci-app-openclash|ddns-go|luci-app-ddns-go|adguardhome|luci-app-adguardhome-lite|luci-app-airoha-npu|luci-app-pon|luci-app-upnp|kmod-wireguard|kmod-tun|luci-compat)=" .config || true
 
           # 硬校验：kconfig 对选不上的包是静默丢弃，不报错，这里必须提前炸
           fail=0
           for sym in \
+            CONFIG_TARGET_MULTI_PROFILE \
+            CONFIG_TARGET_PER_DEVICE_ROOTFS \
+            CONFIG_TARGET_DEVICE_airoha_${SUBTARGET}_DEVICE_${DEVICE} \
             CONFIG_PACKAGE_luci-app-openclash \
             CONFIG_PACKAGE_ddns-go \
             CONFIG_PACKAGE_luci-app-ddns-go \
@@ -175,12 +180,30 @@ jobs:
 
       - name: Download source packages
         run: |
-          make download -j8 || make download -j1 V=s
+          set -o pipefail
+          # 镜像/CDN 偶发 404、git.kernel.org 偶发连不上：重试三轮再让 -j1 兜底报错
+          ok=0
+          for i in 1 2 3; do
+            if make download -j8; then ok=1; break; fi
+            echo "::warning::make download 第 $i 轮失败，30 秒后重试"
+            sleep 30
+          done
+          if [ "$ok" != "1" ]; then make download -j1 V=s; fi
           find dl -size -1024c -exec ls -l {} \;
 
       - name: Compile firmware (Linux ${{ inputs.kernel }})
         run: |
-          env -u CI -u GITHUB_ACTIONS make -j"$(nproc)" || env -u CI -u GITHUB_ACTIONS make -j1 V=s
+          set -o pipefail
+          # 不再用 make -j1 V=s 全量重编（上一轮因此白烧 9 小时）：
+          # 并行编失败后只把失败的那个包单编一遍，拿到真正的报错就退出
+          if ! env -u CI -u GITHUB_ACTIONS make -j"$(nproc)" 2>&1 | tee build.log; then
+            pkg="$(grep -oE 'package/[^ ]+ failed to build' build.log | head -1 | cut -d' ' -f1)"
+            echo "::error::并行编译失败，失败包: ${pkg:-unknown}"
+            if [ -n "$pkg" ]; then
+              env -u CI -u GITHUB_ACTIONS make -C "$pkg" V=s 2>&1 | tail -120
+            fi
+            exit 1
+          fi
           df -h
 
       - name: Collect .itb firmware images
