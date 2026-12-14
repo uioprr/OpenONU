@@ -96,10 +96,9 @@ jobs:
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-          # 去掉 packages feed 里的官方 adguardhome：本仓库 vendor 的
-          # package/net/adguardhome 只装预编译二进制，不带 init.d/uci，
-          # 与 luci-app-adguardhome-lite 才不会抢 53 端口。同名包共存会被
-          # 构建系统判为重复，直接摘掉 feed 的链接。
+          # 镜像不带 AdGuard Home 核心：核心由 luci-app-adguardhome-lite 首次启动时
+          # 自己下载（v1.0.2，带 sha256 校验）。把 feed 里的官方 adguardhome 也摘掉，
+          # 避免被其它包的依赖拖进镜像、或与 lite 插件抢 53 端口。
           rm -rf package/feeds/packages/net/adguardhome
           # Prevent rust/host bootstrap panic when CI=true on GitHub Actions
           if [ -f feeds/packages/lang/rust/Makefile ]; then
@@ -155,7 +154,7 @@ jobs:
           echo "=== Device / target ==="
           grep -E "^CONFIG_TARGET_(airoha|MULTI_PROFILE|PER_DEVICE_ROOTFS|DEVICE_airoha_${SUBTARGET}_DEVICE_${DEVICE})=" .config || true
           echo "=== Plugin symbols ==="
-          grep -E "^CONFIG_PACKAGE_(luci-app-openclash|ddns-go|luci-app-ddns-go|adguardhome|luci-app-adguardhome-lite|luci-app-airoha-npu|luci-app-pon|luci-app-upnp|kmod-wireguard|kmod-tun|luci-compat)=" .config || true
+          grep -E "^CONFIG_PACKAGE_(luci-app-openclash|ddns-go|luci-app-ddns-go|luci-app-adguardhome-lite|luci-app-airoha-npu|luci-app-pon|luci-app-upnp|kmod-wireguard|kmod-tun|luci-compat)=" .config || true
 
           # 硬校验：kconfig 对选不上的包是静默丢弃，不报错，这里必须提前炸
           fail=0
@@ -166,7 +165,6 @@ jobs:
             CONFIG_PACKAGE_luci-app-openclash \
             CONFIG_PACKAGE_ddns-go \
             CONFIG_PACKAGE_luci-app-ddns-go \
-            CONFIG_PACKAGE_adguardhome \
             CONFIG_PACKAGE_luci-app-adguardhome-lite \
             CONFIG_PACKAGE_luci-app-airoha-npu \
             CONFIG_PACKAGE_luci-app-pon \
@@ -265,11 +263,10 @@ jobs:
           cat << NOTES > release_notes.md
           ### OpenONU + PonWrt 插件集（Linux ${KERNEL}，UBI .itb）
           - **Devices**: Nokia XG-040G-TF-UBI (AN7581) / Nokia XG-040G-MF-UBI (AN7583)
-          - **Plugins added on top of OpenONU**: OpenClash, WireGuard, DDNS-Go (+LuCI),
-            AdGuard Home 1.0.2 prebuilt core + Ozero lite UI, Airoha NPU status page,
-            UPnP, SQM, zh-Hans LuCI
+          - **Plugins added on top of OpenONU**: OpenClash, WireGuard (+luci-proto-wireguard),
+            DDNS-Go (+LuCI), AdGuard Home Ozero lite UI（核心不预置，首次启动由插件下载
+            官方 v1.0.2 aarch64 二进制）, Airoha NPU status page, UPnP, zh-Hans LuCI
           - **Format**: UBI FIT \`.itb\` (sysupgrade; U-Boot build skipped)
-          - **Note**: DAE 与 OpenClash 都是透明代理，二选一启用；两者同时启用会互相抢流量。
           - Verify \`SHA256SUMS.txt\` and back up \`factory\` / \`bosa\` / \`ri\` / \`reservearea\` before flashing.
           NOTES
           args=(
