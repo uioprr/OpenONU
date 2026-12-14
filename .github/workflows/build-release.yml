@@ -1,0 +1,262 @@
+name: Build OpenONU Release (Nokia TF/MF + PonWrt 插件集)
+
+# 与上游 fleet 工作流（build-firmware.yml，16 个 profile）并行存在、互不影响。
+# 本工作流只编两台 Nokia：AN7581 的 XG-040G-TF-UBI 与 AN7583 的 XG-040G-MF-UBI，
+# 配置 = configs/common.config + [kernel-7.4.config] + configs/plugins.config
+# （插件集对齐 uioprr/ponwrt 的 configs/release.config）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag / 固件版本号（留空=当天日期-plugins，例如 20261214-plugins）'
+        required: false
+        default: ''
+        type: string
+      kernel:
+        description: 'Kernel（7.4 = TESTING 7.4-rc6，与上游 CI 一致；6.18 = LTS 6.18.66）'
+        required: true
+        default: '7.4'
+        type: choice
+        options:
+          - '7.4'
+          - '6.18'
+      prerelease:
+        description: 'Mark as prerelease'
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openonu-release-${{ inputs.tag || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.device }} (Linux ${{ inputs.kernel }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: an7581
+            device: nokia_xg-040g-tf-ubi
+          - target: an7583
+            device: nokia_xg-040g-mf-ubi
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Resolve version
+        id: ver
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          V="$INPUT_TAG"
+          if [ -z "$V" ]; then
+            V="$(TZ=Asia/Shanghai date +%Y%m%d)-plugins"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Build version: $V"
+
+      - name: Free disk space on runner
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/powershell \
+            /usr/local/share/chromium
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Install build dependencies (OpenWrt + Clang/LLVM + BTF)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang llvm lld dwarves flex bison g++ gawk gettext git \
+            libncurses-dev libssl-dev libelf-dev libdw-dev libzstd-dev zlib1g-dev \
+            python3-dev python3-setuptools python3-pyelftools swig rsync unzip \
+            wget curl file time xsltproc zstd xz-utils cmake ninja-build pkg-config \
+            cpio bc kmod libgnutls28-dev uuid-dev
+          clang --version
+          pahole --version || true
+
+      - name: Update and install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          # 去掉 packages feed 里的官方 adguardhome：本仓库 vendor 的
+          # package/net/adguardhome 只装预编译二进制，不带 init.d/uci，
+          # 与 luci-app-adguardhome-lite 才不会抢 53 端口。同名包共存会被
+          # 构建系统判为重复，直接摘掉 feed 的链接。
+          rm -rf package/feeds/packages/net/adguardhome
+          # Prevent rust/host bootstrap panic when CI=true on GitHub Actions
+          if [ -f feeds/packages/lang/rust/Makefile ]; then
+            sed -i 's/download-ci-llvm=true/download-ci-llvm=if-unchanged/g' feeds/packages/lang/rust/Makefile
+          fi
+
+      - name: Set firmware version
+        env:
+          BUILD_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          # 追加在 include/version.mk 末尾，覆盖前面的默认 SNAPSHOT 赋值
+          printf '\n# CI: 固件版本号取自 release tag / 构建日期\nVERSION_NUMBER:=%s\nVERSION_CODE:=%s\n' \
+            "$BUILD_VERSION" "$BUILD_VERSION" >> include/version.mk
+          tail -n 4 include/version.mk
+
+      - name: Configure ${{ matrix.target }} (Linux ${{ inputs.kernel }})
+        env:
+          SUBTARGET: ${{ matrix.target }}
+          DEVICE: ${{ matrix.device }}
+          KERNEL: ${{ inputs.kernel }}
+        run: |
+          set -euo pipefail
+
+          # 跳过 U-Boot / TFA 产物（与上游 fleet 流程一致，省 15-20 分钟）
+          sed -i '/^[[:space:]]*ARTIFACT\//d; /^[[:space:]]*ARTIFACTS[[:space:]]*:=/d' \
+            "target/linux/airoha/image/${SUBTARGET}.mk"
+
+          KCFG=""
+          if [ "$KERNEL" = "7.4" ]; then
+            KCFG="configs/kernel-7.4.config"
+          fi
+
+          {
+            echo "CONFIG_TARGET_airoha=y"
+            echo "CONFIG_TARGET_airoha_${SUBTARGET}=y"
+            echo "CONFIG_TARGET_DEVICE_airoha_${SUBTARGET}_DEVICE_${DEVICE}=y"
+            echo "CONFIG_TARGET_DEVICE_PACKAGES_airoha_${SUBTARGET}_DEVICE_${DEVICE}=\"\""
+            echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y"
+            echo "CONFIG_TARGET_ROOTFS_SQUASHFS=y"
+            cat configs/common.config
+            if [ -n "$KCFG" ]; then cat "$KCFG"; fi
+            cat configs/plugins.config
+          } > .config
+
+          make defconfig
+
+          # 关掉 U-Boot / TFA 包，保留 uboot-envtools
+          sed -i -E 's/^(CONFIG_PACKAGE_(uboot-airoha|arm-trusted-firmware|trusted-firmware-a)[^=]*)=.*/# \1 is not set/' .config
+          make defconfig
+
+          echo "=== Device / target ==="
+          grep -E "^CONFIG_TARGET_(airoha|DEVICE_airoha_${SUBTARGET}_DEVICE_${DEVICE})=" .config
+          echo "=== Plugin symbols ==="
+          grep -E "^CONFIG_PACKAGE_(luci-app-openclash|ddns-go|luci-app-ddns-go|adguardhome|luci-app-adguardhome-lite|luci-app-airoha-npu|luci-app-pon|luci-app-upnp|kmod-wireguard|kmod-tun|luci-compat)=" .config || true
+
+          # 硬校验：kconfig 对选不上的包是静默丢弃，不报错，这里必须提前炸
+          fail=0
+          for sym in \
+            CONFIG_PACKAGE_luci-app-openclash \
+            CONFIG_PACKAGE_ddns-go \
+            CONFIG_PACKAGE_luci-app-ddns-go \
+            CONFIG_PACKAGE_adguardhome \
+            CONFIG_PACKAGE_luci-app-adguardhome-lite \
+            CONFIG_PACKAGE_luci-app-airoha-npu \
+            CONFIG_PACKAGE_luci-app-pon \
+            CONFIG_PACKAGE_luci-app-upnp \
+            CONFIG_PACKAGE_kmod-wireguard \
+            CONFIG_PACKAGE_kmod-tun \
+            CONFIG_PACKAGE_luci-compat ; do
+            grep -q "^${sym}=y$" .config || { echo "::error::配置未生效: ${sym}"; fail=1; }
+          done
+          test "$fail" = "0"
+
+      - name: Download source packages
+        run: |
+          make download -j8 || make download -j1 V=s
+          find dl -size -1024c -exec ls -l {} \;
+
+      - name: Compile firmware (Linux ${{ inputs.kernel }})
+        run: |
+          env -u CI -u GITHUB_ACTIONS make -j"$(nproc)" || env -u CI -u GITHUB_ACTIONS make -j1 V=s
+          df -h
+
+      - name: Collect .itb firmware images
+        env:
+          SUBTARGET: ${{ matrix.target }}
+          DEVICE: ${{ matrix.device }}
+        run: |
+          set -euo pipefail
+          mkdir -p release_out
+          ls -lh "bin/targets/airoha/${SUBTARGET}/" || true
+          find "bin/targets/airoha/${SUBTARGET}" -maxdepth 1 -type f -name "*${DEVICE}*.itb" -exec cp -v {} release_out/ \;
+          ls -lh release_out/
+          test -n "$(ls -A release_out/*.itb 2>/dev/null)"
+          sha256sum release_out/*.itb
+
+      - name: Upload .itb firmware artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: openonu-${{ matrix.target }}-${{ matrix.device }}
+          path: release_out/*.itb
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download built .itb firmware
+        uses: actions/download-artifact@v6
+        with:
+          pattern: openonu-*
+          path: release_assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release_assets
+        run: |
+          sha256sum *.itb > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          KERNEL: ${{ inputs.kernel }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$VERSION}"
+          # 同一个 tag 重跑会覆盖资产，导致 tag 与产物 commit 对不上 —— 已存在就加 run 号
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            TAG="${TAG}-r${GITHUB_RUN_NUMBER}"
+          fi
+          cat << NOTES > release_notes.md
+          ### OpenONU + PonWrt 插件集（Linux ${KERNEL}，UBI .itb）
+          - **Devices**: Nokia XG-040G-TF-UBI (AN7581) / Nokia XG-040G-MF-UBI (AN7583)
+          - **Plugins added on top of OpenONU**: OpenClash, WireGuard, DDNS-Go (+LuCI),
+            AdGuard Home 1.0.2 prebuilt core + Ozero lite UI, Airoha NPU status page,
+            UPnP, SQM, zh-Hans LuCI
+          - **Format**: UBI FIT \`.itb\` (sysupgrade; U-Boot build skipped)
+          - **Note**: DAE 与 OpenClash 都是透明代理，二选一启用；两者同时启用会互相抢流量。
+          - Verify \`SHA256SUMS.txt\` and back up \`factory\` / \`bosa\` / \`ri\` / \`reservearea\` before flashing.
+          NOTES
+          args=(
+            "$TAG"
+            release_assets/*.itb
+            release_assets/SHA256SUMS.txt
+            --repo "$GITHUB_REPOSITORY"
+            --target "$GITHUB_SHA"
+            --title "OpenONU ${TAG} (Nokia TF/MF + PonWrt plugins)"
+            --notes-file release_notes.md
+          )
+          if [ "$PRERELEASE" = "true" ]; then args+=(--prerelease); fi
+          gh release create "${args[@]}"
