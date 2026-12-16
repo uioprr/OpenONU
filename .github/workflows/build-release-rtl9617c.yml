@@ -1,0 +1,248 @@
+name: Build OpenONU RTL9617C PT1500-H01 (+ PonWrt 插件集)
+
+# 复用 Nokia（AN758x）那套配置：configs/rtl9617c.config + configs/plugins.config
+# （插件集与 configs/plugins.config 完全一致：OpenClash / WireGuard / ddns-go / AdGuardHome lite
+#  UI / UPnP / zh-Hans；AIROHA 专属的 luci-app-airoha-npu 在此目标上不可选，会被 kconfig 丢弃）。
+# 只编一台设备：Youhua PT1500-H01 2.5G（youhua_pt1500_h01_2p5g）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag / 固件版本号（留空=当天日期-pt1500h01-plugins）'
+        required: false
+        default: ''
+        type: string
+      prerelease:
+        description: 'Mark as prerelease'
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openonu-rtl9617c-${{ inputs.tag || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build youhua_pt1500_h01_2p5g (RTL9617C, Linux 7.4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Resolve version
+        id: ver
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          V="$INPUT_TAG"
+          if [ -z "$V" ]; then
+            V="$(TZ=Asia/Shanghai date +%Y%m%d)-pt1500h01-plugins"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Build version: $V"
+
+      - name: Free disk space on runner
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/powershell \
+            /usr/local/share/chromium
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Install build dependencies (OpenWrt + Clang/LLVM + BTF)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang llvm lld dwarves flex bison g++ gawk gettext git \
+            libncurses-dev libssl-dev libelf-dev libdw-dev libzstd-dev zlib1g-dev \
+            python3-dev python3-setuptools python3-pyelftools swig rsync unzip \
+            wget curl file time xsltproc zstd xz-utils cmake ninja-build pkg-config \
+            cpio bc kmod libgnutls28-dev uuid-dev
+          clang --version
+          pahole --version || true
+
+      - name: Update, patch, and install feeds
+        run: |
+          set -euo pipefail
+          ./scripts/feeds update -a
+          # RTL9617C 必须打 feeds 补丁：rtl9617c-pe/dpi 的 Linux 7.4 API 适配、
+          # openwrt-fttr / rtl9617c-pon-control 的 Rust 工具链接线等
+          python3 scripts/patch-feeds.py --strict
+          ./scripts/feeds update -i
+          ./scripts/feeds install -a
+          # 镜像不带 AdGuard Home 核心：核心由 luci-app-adguardhome-lite 首次启动时
+          # 自己下载（官方 v1.0.2，带 sha256 校验）。把 feed 里的官方 adguardhome 也摘掉，
+          # 避免被其它包的依赖拖进镜像、或与 lite 插件抢 53 端口。
+          rm -rf package/feeds/packages/net/adguardhome
+          # Prevent rust/host bootstrap panic when CI=true on GitHub Actions
+          if [ -f feeds/packages/lang/rust/Makefile ]; then
+            sed -i 's/download-ci-llvm=true/download-ci-llvm=if-unchanged/g' feeds/packages/lang/rust/Makefile
+          fi
+
+      - name: Set firmware version
+        env:
+          BUILD_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          printf '\n# CI: 固件版本号取自 release tag / 构建日期\nVERSION_NUMBER:=%s\nVERSION_CODE:=%s\n' \
+            "$BUILD_VERSION" "$BUILD_VERSION" >> include/version.mk
+          tail -n 4 include/version.mk
+
+      - name: Configure rtl9617c (PT1500-H01)
+        run: |
+          set -euo pipefail
+
+          {
+            echo "CONFIG_TARGET_rtl9617c=y"
+            echo "CONFIG_TARGET_rtl9617c_generic=y"
+            echo "CONFIG_TARGET_MULTI_PROFILE=y"
+            echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"
+            echo "CONFIG_TARGET_DEVICE_rtl9617c_generic_DEVICE_youhua_pt1500_h01_2p5g=y"
+            echo 'CONFIG_TARGET_DEVICE_PACKAGES_rtl9617c_generic_DEVICE_youhua_pt1500_h01_2p5g=""'
+            echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y"
+            echo "CONFIG_TARGET_ROOTFS_SQUASHFS=y"
+            cat configs/rtl9617c.config
+            cat configs/plugins.config
+          } > .config
+
+          make defconfig
+
+          echo "=== Device / target ==="
+          grep -E "^CONFIG_TARGET_(rtl9617c|MULTI_PROFILE|PER_DEVICE_ROOTFS|DEVICE_rtl9617c_generic_DEVICE_youhua_pt1500_h01_2p5g|LINUX_7_4)=" .config || true
+          echo "=== Plugin symbols ==="
+          grep -E "^CONFIG_PACKAGE_(luci-app-openclash|ddns-go|luci-app-ddns-go|luci-app-adguardhome-lite|luci-app-upnp|kmod-wireguard|kmod-tun|luci-compat|rtl9617c-pon-control|rtl9617c-pe-offload)=" .config || true
+
+          # 硬校验：kconfig 对选不上的包是静默丢弃，不报错，这里必须提前炸
+          fail=0
+          for sym in \
+            CONFIG_TARGET_MULTI_PROFILE \
+            CONFIG_TARGET_PER_DEVICE_ROOTFS \
+            CONFIG_TARGET_DEVICE_rtl9617c_generic_DEVICE_youhua_pt1500_h01_2p5g \
+            CONFIG_LINUX_7_4 \
+            CONFIG_PACKAGE_luci-app-openclash \
+            CONFIG_PACKAGE_ddns-go \
+            CONFIG_PACKAGE_luci-app-ddns-go \
+            CONFIG_PACKAGE_luci-app-adguardhome-lite \
+            CONFIG_PACKAGE_luci-app-upnp \
+            CONFIG_PACKAGE_kmod-wireguard \
+            CONFIG_PACKAGE_kmod-tun \
+            CONFIG_PACKAGE_luci-compat \
+            CONFIG_PACKAGE_rtl9617c-pon-control \
+            CONFIG_PACKAGE_rtl9617c-pe-offload ; do
+            grep -q "^${sym}=y$" .config || { echo "::error::配置未生效: ${sym}"; fail=1; }
+          done
+          test "$fail" = "0"
+
+      - name: Download source packages
+        run: |
+          set -o pipefail
+          ok=0
+          for i in 1 2 3; do
+            if make download -j8; then ok=1; break; fi
+            echo "::warning::make download 第 $i 轮失败，30 秒后重试"
+            sleep 30
+          done
+          if [ "$ok" != "1" ]; then make download -j1 V=s; fi
+          find dl -size -1024c -exec ls -l {} \;
+
+      - name: Compile firmware (Linux 7.4)
+        run: |
+          set -o pipefail
+          if ! env -u CI -u GITHUB_ACTIONS make -j"$(nproc)" 2>&1 | tee build.log; then
+            pkg="$(grep -oE 'package/[^ ]+ failed to build' build.log | head -1 | cut -d' ' -f1)"
+            echo "::error::并行编译失败，失败包: ${pkg:-unknown}"
+            if [ -n "$pkg" ]; then
+              env -u CI -u GITHUB_ACTIONS make -C "$pkg" V=s 2>&1 | tail -120
+            fi
+            exit 1
+          fi
+          df -h
+
+      - name: Collect .itb firmware images
+        run: |
+          set -euo pipefail
+          mkdir -p release_out
+          ls -lh bin/targets/rtl9617c/generic/ || true
+          find bin/targets/rtl9617c/generic -maxdepth 1 -type f \
+            -name "*youhua_pt1500_h01_2p5g*.itb" -exec cp -v {} release_out/ \;
+          ls -lh release_out/
+          test -n "$(ls -A release_out/*.itb 2>/dev/null)"
+          sha256sum release_out/*.itb
+
+      - name: Upload .itb firmware artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: openonu-rtl9617c-youhua_pt1500_h01_2p5g
+          path: release_out/*.itb
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download built .itb firmware
+        uses: actions/download-artifact@v6
+        with:
+          pattern: openonu-rtl9617c-*
+          path: release_assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release_assets
+        run: |
+          sha256sum *.itb > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$VERSION}"
+          # 同一个 tag 重跑会覆盖资产，导致 tag 与产物 commit 对不上 —— 已存在就加 run 号
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            TAG="${TAG}-r${GITHUB_RUN_NUMBER}"
+          fi
+          cat << NOTES > release_notes.md
+          ### OpenONU RTL9617C + PonWrt 插件集（Linux 7.4，SquashFS .itb）
+          - **Device**: Youhua PT1500-H01 2.5G (RTL9617C, \`youhua_pt1500_h01_2p5g\`)
+          - **Config**: \`configs/rtl9617c.config\` + \`configs/plugins.config\`（与 Nokia AN758x 构建同一份插件集）
+          - **Plugins**: OpenClash, WireGuard (+luci-proto-wireguard), DDNS-Go (+LuCI),
+            AdGuard Home Ozero lite UI（核心不预置，首次启动由插件下载官方 v1.0.2 aarch64 二进制）,
+            UPnP, zh-Hans LuCI（AIROHA 专有的 luci-app-airoha-npu / luci-app-pon 在本目标不可选，未包含）
+          - **Format**: SquashFS FIT \`.itb\` (sysupgrade) + initramfs-recovery
+          - Verify \`SHA256SUMS.txt\` before flashing.
+          NOTES
+          args=(
+            "$TAG"
+            release_assets/*.itb
+            release_assets/SHA256SUMS.txt
+            --repo "$GITHUB_REPOSITORY"
+            --target "$GITHUB_SHA"
+            --title "OpenONU ${TAG} (PT1500-H01 RTL9617C + PonWrt plugins)"
+            --notes-file release_notes.md
+          )
+          if [ "$PRERELEASE" = "true" ]; then args+=(--prerelease); fi
+          gh release create "${args[@]}"
