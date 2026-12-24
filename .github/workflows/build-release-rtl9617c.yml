@@ -1,9 +1,12 @@
-name: Build OpenONU RTL9617C PT1500-H01 (+ PonWrt 插件集)
+name: Build OpenONU RTL9617C PT1500-H01 (HomeProxy + SmartDNS 插件集)
 
-# 复用 Nokia（AN758x）那套配置：configs/rtl9617c.config + configs/plugins.config
-# （插件集与 configs/plugins.config 完全一致：OpenClash / WireGuard / ddns-go / AdGuardHome lite
-#  UI / UPnP / zh-Hans；AIROHA 专属的 luci-app-airoha-npu 在此目标上不可选，会被 kconfig 丢弃）。
+# 配置 = configs/rtl9617c.config + configs/pt1500-h01-plugins.config
+# 插件集对齐 uioprr/ZWRT（3e3386f）与 uioprr/rtl9617c-immortalwrt（66895b8）：
+#   HomeProxy(sing-box) + SmartDNS + WireGuard + DDNS(ddns-scripts/Cloudflare)
+#   + UPnP + SQM + openssh-sftp-server + 中文界面；
+#   已去掉 OpenClash / dae / xray / tailscale / AdGuard Home / ddns-go / samba4 等。
 # 只编一台设备：Youhua PT1500-H01 2.5G（youhua_pt1500_h01_2p5g）。
+# luci-app-homeproxy 不在 OpenWrt luci feed 里，从 immortalwrt/luci 拷进 package/。
 
 on:
   workflow_dispatch:
@@ -79,15 +82,18 @@ jobs:
       - name: Update, patch, and install feeds
         run: |
           set -euo pipefail
+          # 新插件集不用 OpenClash（改 HomeProxy/sing-box），去掉 openclash feed 省克隆时间
+          sed -i '/openclash/d' feeds.conf.default
           ./scripts/feeds update -a
           # RTL9617C 必须打 feeds 补丁：rtl9617c-pe/dpi 的 Linux 7.4 API 适配、
           # openwrt-fttr / rtl9617c-pon-control 的 Rust 工具链接线等
           python3 scripts/patch-feeds.py --strict
           ./scripts/feeds update -i
           ./scripts/feeds install -a
-          # 镜像不带 AdGuard Home 核心：核心由 luci-app-adguardhome-lite 首次启动时
-          # 自己下载（官方 v1.0.2，带 sha256 校验）。把 feed 里的官方 adguardhome 也摘掉，
-          # 避免被其它包的依赖拖进镜像、或与 lite 插件抢 53 端口。
+          # ddns-scripts：更新成功后把新 IP 同步进 LuCI 的 IPFILE（对齐 ZWRT / rtl9617c-immortalwrt）
+          git -C feeds/packages apply "$GITHUB_WORKSPACE/patches/ddns-scripts/0001-dynamic_dns_updater-sync-ipfile.patch"
+          grep -n 'sync registered IP' feeds/packages/net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_updater.sh
+          # 摘掉 feed 里的官方 adguardhome，避免被其它包的依赖拖进镜像
           rm -rf package/feeds/packages/net/adguardhome
           # Prevent rust/host bootstrap panic when CI=true on GitHub Actions
           if [ -f feeds/packages/lang/rust/Makefile ]; then
@@ -116,7 +122,7 @@ jobs:
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y"
             echo "CONFIG_TARGET_ROOTFS_SQUASHFS=y"
             cat configs/rtl9617c.config
-            cat configs/plugins.config
+            cat configs/pt1500-h01-plugins.config
           } > .config
 
           make defconfig
@@ -124,7 +130,7 @@ jobs:
           echo "=== Device / target ==="
           grep -E "^CONFIG_TARGET_(rtl9617c|MULTI_PROFILE|PER_DEVICE_ROOTFS|DEVICE_rtl9617c_generic_DEVICE_youhua_pt1500_h01_2p5g|LINUX_7_4)=" .config || true
           echo "=== Plugin symbols ==="
-          grep -E "^CONFIG_PACKAGE_(luci-app-openclash|ddns-go|luci-app-ddns-go|luci-app-adguardhome-lite|luci-app-upnp|kmod-wireguard|kmod-tun|luci-compat|rtl9617c-pon-control|rtl9617c-pe-offload)=" .config || true
+          grep -E "^CONFIG_PACKAGE_(sing-box|luci-app-homeproxy|smartdns|luci-app-smartdns|sqm-scripts|luci-app-sqm|ddns-scripts|luci-app-ddns|openssh-sftp-server|kmod-wireguard|luci-app-upnp|kmod-inet-diag|kmod-netlink-diag|luci-app-openclash|dae|xray-core|tailscale|ddns-go|luci-app-adguardhome-lite|samba4-server|luci-app-ttyd|ruby)=" .config || true
 
           # 硬校验：kconfig 对选不上的包是静默丢弃，不报错，这里必须提前炸
           fail=0
@@ -133,17 +139,57 @@ jobs:
             CONFIG_TARGET_PER_DEVICE_ROOTFS \
             CONFIG_TARGET_DEVICE_rtl9617c_generic_DEVICE_youhua_pt1500_h01_2p5g \
             CONFIG_LINUX_7_4 \
+            CONFIG_PACKAGE_sing-box \
+            CONFIG_PACKAGE_luci-app-homeproxy \
+            CONFIG_PACKAGE_luci-i18n-homeproxy-zh-cn \
+            CONFIG_PACKAGE_smartdns \
+            CONFIG_PACKAGE_luci-app-smartdns \
+            CONFIG_PACKAGE_luci-i18n-smartdns-zh-cn \
+            CONFIG_PACKAGE_sqm-scripts \
+            CONFIG_PACKAGE_luci-app-sqm \
+            CONFIG_PACKAGE_kmod-ifb \
+            CONFIG_PACKAGE_ddns-scripts \
+            CONFIG_PACKAGE_ddns-scripts-services \
+            CONFIG_PACKAGE_ddns-scripts-cloudflare \
+            CONFIG_PACKAGE_luci-app-ddns \
+            CONFIG_PACKAGE_luci-i18n-ddns-zh-cn \
+            CONFIG_PACKAGE_openssh-sftp-server \
+            CONFIG_PACKAGE_kmod-inet-diag \
+            CONFIG_PACKAGE_kmod-netlink-diag \
+            CONFIG_PACKAGE_kmod-nft-tproxy \
+            CONFIG_PACKAGE_kmod-wireguard \
+            CONFIG_PACKAGE_luci-proto-wireguard \
+            CONFIG_PACKAGE_wireguard-tools \
+            CONFIG_PACKAGE_luci-app-upnp \
+            CONFIG_PACKAGE_kmod-tcp-bbr \
+            CONFIG_PACKAGE_kmod-sched-cake \
+            CONFIG_PACKAGE_rtl9617c-pon-control \
+            CONFIG_PACKAGE_rtl9617c-pe-offload \
+            CONFIG_PACKAGE_luci-app-rtl9617c-pon \
+            CONFIG_PACKAGE_luci-app-rtl9617c-pe \
+            CONFIG_PACKAGE_luci-app-rtl9617c-qos-v2 \
+            CONFIG_PACKAGE_luci-app-rtl9617c-iptv-v2 \
+            CONFIG_PACKAGE_luci-app-rtl9617c-multiwan \
+            CONFIG_PACKAGE_luci-app-rtl9617c-status-temp \
+            CONFIG_PACKAGE_luci-theme-openonu \
+            CONFIG_PACKAGE_luci-ssl ; do
+            grep -q "^${sym}=y$" .config || { echo "::error::配置未生效: ${sym}"; fail=1; }
+          done
+          for sym in \
+            CONFIG_PACKAGE_adguardhome \
+            CONFIG_PACKAGE_luci-app-adguardhome \
+            CONFIG_PACKAGE_luci-app-adguardhome-lite \
             CONFIG_PACKAGE_luci-app-openclash \
+            CONFIG_PACKAGE_dae \
+            CONFIG_PACKAGE_xray-core \
+            CONFIG_PACKAGE_tailscale \
             CONFIG_PACKAGE_ddns-go \
             CONFIG_PACKAGE_luci-app-ddns-go \
-            CONFIG_PACKAGE_luci-app-adguardhome-lite \
-            CONFIG_PACKAGE_luci-app-upnp \
-            CONFIG_PACKAGE_kmod-wireguard \
-            CONFIG_PACKAGE_kmod-tun \
-            CONFIG_PACKAGE_luci-compat \
-            CONFIG_PACKAGE_rtl9617c-pon-control \
-            CONFIG_PACKAGE_rtl9617c-pe-offload ; do
-            grep -q "^${sym}=y$" .config || { echo "::error::配置未生效: ${sym}"; fail=1; }
+            CONFIG_PACKAGE_samba4-server \
+            CONFIG_PACKAGE_luci-app-samba4 \
+            CONFIG_PACKAGE_luci-app-ttyd \
+            CONFIG_PACKAGE_ruby ; do
+            grep -q "^${sym}=y$" .config && { echo "::error::应当关闭却仍启用: ${sym}"; fail=1; }
           done
           test "$fail" = "0"
 
@@ -226,12 +272,13 @@ jobs:
             TAG="${TAG}-r${GITHUB_RUN_NUMBER}"
           fi
           cat << NOTES > release_notes.md
-          ### OpenONU RTL9617C + PonWrt 插件集（Linux 7.4，SquashFS .itb）
+          ### OpenONU RTL9617C + HomeProxy/SmartDNS 插件集（Linux 7.4，SquashFS .itb）
           - **Device**: Youhua PT1500-H01 2.5G (RTL9617C, \`youhua_pt1500_h01_2p5g\`)
-          - **Config**: \`configs/rtl9617c.config\` + \`configs/plugins.config\`（与 Nokia AN758x 构建同一份插件集）
-          - **Plugins**: OpenClash, WireGuard (+luci-proto-wireguard), DDNS-Go (+LuCI),
-            AdGuard Home Ozero lite UI（核心不预置，首次启动由插件下载官方 v1.0.2 aarch64 二进制）,
-            UPnP, zh-Hans LuCI（AIROHA 专有的 luci-app-airoha-npu / luci-app-pon 在本目标不可选，未包含）
+          - **Config**: \`configs/rtl9617c.config\` + \`configs/pt1500-h01-plugins.config\`（对齐 ZWRT 3e3386f / rtl9617c-immortalwrt 66895b8）
+          - **Plugins**: HomeProxy (sing-box 1.14) + zh-cn, SmartDNS (+LuCI), WireGuard (+luci-proto-wireguard),
+            DDNS (ddns-scripts + Cloudflare + luci-app-ddns，含 IPFILE 同步补丁), UPnP, SQM (CAKE),
+            openssh-sftp-server, zh-Hans LuCI + luci-theme-openonu
+          - **Removed**: OpenClash, dae, xray-core/v2ray-geo*, tailscale, AdGuard Home (core + lite), ddns-go, samba4, ttyd, ruby
           - **Format**: SquashFS FIT \`.itb\` (sysupgrade) + initramfs-recovery
           - Verify \`SHA256SUMS.txt\` before flashing.
           NOTES
@@ -241,7 +288,7 @@ jobs:
             release_assets/SHA256SUMS.txt
             --repo "$GITHUB_REPOSITORY"
             --target "$GITHUB_SHA"
-            --title "OpenONU ${TAG} (PT1500-H01 RTL9617C + PonWrt plugins)"
+            --title "OpenONU ${TAG} (PT1500-H01 RTL9617C + HomeProxy/SmartDNS)"
             --notes-file release_notes.md
           )
           if [ "$PRERELEASE" = "true" ]; then args+=(--prerelease); fi
