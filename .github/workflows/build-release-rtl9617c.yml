@@ -182,6 +182,9 @@ jobs:
             CONFIG_PACKAGE_luci-app-adguardhome-lite \
             CONFIG_PACKAGE_luci-app-openclash \
             CONFIG_PACKAGE_dae \
+            CONFIG_PACKAGE_luci-app-dae \
+            CONFIG_PACKAGE_honk \
+            CONFIG_PACKAGE_luci-app-honk \
             CONFIG_PACKAGE_xray-core \
             CONFIG_PACKAGE_tailscale \
             CONFIG_PACKAGE_ddns-go \
@@ -230,6 +233,8 @@ jobs:
           test -n "$(ls -A release_out/*.itb 2>/dev/null)"
           # 恢复镜像必须是独立 initrd-1（separate_ramdisk），否则 kernel-1 解压超过 U-Boot 16MiB 窗口
           grep -q "initrd-1" release_out/*initramfs-recovery.itb || { echo "::error::recovery.itb 缺少独立 initrd-1"; exit 1; }
+          # 所有 .itb 必须小于 U-Boot 48MiB 窗口（0x05000000 -> 0x08000000）
+          for f in release_out/*.itb; do s=$(stat -c%s "$f"); echo "$f $s bytes"; [ "$s" -lt 50331648 ] || { echo "::error::$f 超过 48MiB 窗口"; exit 1; }; done
           sha256sum release_out/*.itb
 
       - name: Upload .itb firmware artifacts
@@ -275,7 +280,7 @@ jobs:
             TAG="${TAG}-r${GITHUB_RUN_NUMBER}"
           fi
           cat << NOTES > release_notes.md
-          ### OpenONU RTL9617C + HomeProxy/SmartDNS 插件集（Linux 7.4，SquashFS .itb）
+          ### OpenONU RTL9617C + HomeProxy/SmartDNS 插件集（Linux 7.4 Final，SquashFS .itb）
           - **Device**: Youhua PT1500-H01 2.5G (RTL9617C, \`youhua_pt1500_h01_2p5g\`)
           - **Config**: \`configs/rtl9617c.config\` + \`configs/pt1500-h01-plugins.config\`（对齐 ZWRT 3e3386f / rtl9617c-immortalwrt 66895b8）
           - **Plugins**: HomeProxy (sing-box 1.14) + zh-cn, SmartDNS (+LuCI), WireGuard (+luci-proto-wireguard),
