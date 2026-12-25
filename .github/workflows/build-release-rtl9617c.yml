@@ -139,6 +139,7 @@ jobs:
             CONFIG_TARGET_PER_DEVICE_ROOTFS \
             CONFIG_TARGET_DEVICE_rtl9617c_generic_DEVICE_youhua_pt1500_h01_2p5g \
             CONFIG_LINUX_7_4 \
+            CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE \
             CONFIG_PACKAGE_sing-box \
             CONFIG_PACKAGE_luci-app-homeproxy \
             CONFIG_PACKAGE_luci-i18n-homeproxy-zh-cn \
@@ -227,6 +228,8 @@ jobs:
             -name "*youhua_pt1500_h01_2p5g*.itb" -exec cp -v {} release_out/ \;
           ls -lh release_out/
           test -n "$(ls -A release_out/*.itb 2>/dev/null)"
+          # 恢复镜像必须是独立 initrd-1（separate_ramdisk），否则 kernel-1 解压超过 U-Boot 16MiB 窗口
+          grep -q "initrd-1" release_out/*initramfs-recovery.itb || { echo "::error::recovery.itb 缺少独立 initrd-1"; exit 1; }
           sha256sum release_out/*.itb
 
       - name: Upload .itb firmware artifacts
