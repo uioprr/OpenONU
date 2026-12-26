@@ -41,6 +41,7 @@ jobs:
     timeout-minutes: 360
     outputs:
       version: ${{ steps.ver.outputs.version }}
+      revision: ${{ steps.fwver.outputs.revision }}
 
     steps:
       - name: Checkout repository
@@ -153,12 +154,24 @@ jobs:
           fi
 
       - name: Set firmware version
+        id: fwver
         env:
-          BUILD_VERSION: ${{ steps.ver.outputs.version }}
+          BUILD_VERSION: ${{{{ steps.ver.outputs.version }}}}
         run: |
-          printf '\n# CI: 固件版本号取自 release tag / 构建日期\nVERSION_NUMBER:=%s\nVERSION_CODE:=%s\n' \
-            "$BUILD_VERSION" "$BUILD_VERSION" >> include/version.mk
-          tail -n 4 include/version.mk
+          set -euo pipefail
+          # fwupdate 用 revision（r<提交数>-<hash>）判断新旧；浅克隆/缺基提交时 getver.sh 会给出
+          # r0-xxx，这里回退到「全历史提交数-短 hash」，保证单调递增且符合 fwupdate 的格式
+          REV="$(bash scripts/getver.sh 2>/dev/null || true)"
+          if ! printf '%s\n' "$REV" | grep -qE '^r[1-9][0-9]*(\+[0-9]+)?-[0-9a-f]+$'; then
+            REV="r$(git rev-list --count HEAD)-$(git rev-parse --short=10 HEAD)"
+          fi
+          if ! printf '%s\n' "$REV" | grep -qE '^r[1-9][0-9]*(\+[0-9]+)?-[0-9a-f]+$'; then
+            echo "::error::无法得到合法的 revision: $REV"; exit 1
+          fi
+          echo "revision=$REV" >> "$GITHUB_OUTPUT"
+          printf '\n# CI: 固件版本号取自 release tag / 构建日期；REVISION 供 fwupdate 比较版本\nVERSION_NUMBER:=%s\nVERSION_CODE:=%s\nREVISION:=%s\n' \
+            "$BUILD_VERSION" "$BUILD_VERSION" "$REV" >> include/version.mk
+          tail -n 5 include/version.mk
 
       - name: Configure rtl9617c (PT1500-H01)
         run: |
@@ -207,6 +220,9 @@ jobs:
             CONFIG_PACKAGE_luci-app-ddns \
             CONFIG_PACKAGE_luci-i18n-ddns-zh-cn \
             CONFIG_PACKAGE_openssh-sftp-server \
+            CONFIG_PACKAGE_fwupdate \
+            CONFIG_PACKAGE_luci-app-fwupdate \
+            CONFIG_PACKAGE_luci-i18n-fwupdate-zh-cn \
             CONFIG_PACKAGE_kmod-inet-diag \
             CONFIG_PACKAGE_kmod-netlink-diag \
             CONFIG_PACKAGE_kmod-nft-tproxy \
@@ -281,6 +297,10 @@ jobs:
           ls -lh bin/targets/rtl9617c/generic/ || true
           find bin/targets/rtl9617c/generic -maxdepth 1 -type f \
             -name "*youhua_pt1500_h01_2p5g*.itb" -exec cp -v {} release_out/ \;
+          # fwupdate 只认 openonu-<device>-<revision>-squashfs-sysupgrade.itb
+          REV="${{ steps.fwver.outputs.revision }}"
+          sysimg="$(ls release_out/*youhua_pt1500_h01_2p5g-squashfs-sysupgrade.itb | head -n 1)"
+          mv -v "$sysimg" "release_out/openonu-youhua_pt1500_h01_2p5g-${REV}-squashfs-sysupgrade.itb"
           ls -lh release_out/
           test -n "$(ls -A release_out/*.itb 2>/dev/null)"
           # 恢复镜像必须是独立 initrd-1（separate_ramdisk），否则 kernel-1 解压超过 U-Boot 16MiB 窗口
