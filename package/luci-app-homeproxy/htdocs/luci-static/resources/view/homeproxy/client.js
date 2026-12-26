@@ -85,7 +85,11 @@ return view.extend({
 		let m, s, o, ss, so;
 
 		let features = data[1],
-		    hosts = data[2]?.hosts;
+		    /* LuCI (openwrt/luci >= 2026-12) network.getHostHints() returns a Hosts
+		     * instance exposing getIPHints()/getMACHints(), which tools/firewall.js
+		     * expects; older LuCI returned a plain dict. Keep the instance when
+		     * available and fall back to the legacy dict. */
+		    hosts = (typeof data[2]?.getIPHints === 'function') ? data[2] : data[2]?.hosts;
 
 		/* Cache all configured proxy nodes, they will be called multiple times */
 		let proxy_nodes = {};
