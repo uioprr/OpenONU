@@ -70,7 +70,7 @@ jobs:
               echo "conflicts detected, resolving (fork-owned files keep fork version, rest follow upstream)"
               while read -r f; do
                 [ -z "$f" ] && continue
-                if echo "$f" | grep -Eq '^(scripts/patch-feeds\.py|configs/pt1500-h01-plugins\.config|\.github/workflows/build-release-rtl9617c\.yml|package/luci-app-homeproxy/)'; then
+                if echo "$f" | grep -Eq '^(configs/pt1500-h01-plugins\.config|\.github/workflows/build-release-rtl9617c\.yml|package/luci-app-homeproxy/)'; then
                   echo "  keep fork: $f"
                   git checkout --ours -- "$f"
                   git add -- "$f"
