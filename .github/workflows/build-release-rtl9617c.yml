@@ -70,6 +70,10 @@ jobs:
           cp -v fork-overlay/patches/ddns-scripts/*.patch patches/ddns-scripts/
           rm -rf package/luci-app-homeproxy
           cp -a fork-overlay/package/luci-app-homeproxy package/
+          # fwupdate / luci-app-fwupdate 上游没有，也在 fork 里 vendor（含 rpcd 插件、设备感知补丁）
+          mkdir -p package/utils
+          rm -rf package/utils/fwupdate package/utils/luci-app-fwupdate
+          cp -a fork-overlay/package/utils/fwupdate fork-overlay/package/utils/luci-app-fwupdate package/utils/
           # 让 git/feeds 忽略叠加层目录，避免被当成源码包扫描
           grep -qx 'fork-overlay/' .git/info/exclude 2>/dev/null || echo 'fork-overlay/' >> .git/info/exclude
           echo "--- build source ---"
