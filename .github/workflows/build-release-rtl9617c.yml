@@ -45,54 +45,40 @@ jobs:
       revision: ${{ steps.fwver.outputs.revision }}
 
     steps:
-      - name: Checkout repository
+      # 直接拉上游最新源码编译；本 fork 只提供「叠加层」（插件配置 + homeproxy 包 + ddns 补丁），
+      # 不再做 git merge，避免与上游冲突，也保证每次都是上游最新
+      - name: Checkout upstream source
         uses: actions/checkout@v6
         with:
+          repository: OpenONU/OpenONU
+          ref: ${{ inputs.upstream_ref || 'main' }}
           fetch-depth: 0
 
-      - name: Sync with upstream
+      - name: Checkout fork overlay
+        uses: actions/checkout@v6
+        with:
+          path: fork-overlay
+          fetch-depth: 1
+
+      - name: Apply fork overlay
         id: sync
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote add upstream https://github.com/OpenONU/OpenONU.git 2>/dev/null || \
-            git remote set-url upstream https://github.com/OpenONU/OpenONU.git
-          UPSTREAM_REF="${{ inputs.upstream_ref }}"
-          if [ -z "$UPSTREAM_REF" ]; then UPSTREAM_REF=main; fi
-          echo "syncing upstream branch: $UPSTREAM_REF"
-          git fetch --no-tags upstream "$UPSTREAM_REF"
-          if git merge-base --is-ancestor "upstream/${UPSTREAM_REF}" HEAD; then
-            echo "fork already contains upstream/${UPSTREAM_REF}"
-          else
-            echo "merging upstream/${UPSTREAM_REF} into fork"
-            if ! git merge --no-edit "upstream/${UPSTREAM_REF}"; then
-              echo "conflicts detected, resolving (fork-owned files keep fork version, rest follow upstream)"
-              while read -r f; do
-                [ -z "$f" ] && continue
-                if echo "$f" | grep -Eq '^(configs/pt1500-h01-plugins\.config|\.github/workflows/build-release-rtl9617c\.yml|package/luci-app-homeproxy/)'; then
-                  echo "  keep fork: $f"
-                  git checkout --ours -- "$f"
-                  git add -- "$f"
-                elif git cat-file -e "upstream/${UPSTREAM_REF}:$f" 2>/dev/null; then
-                  echo "  take upstream: $f"
-                  git checkout --theirs -- "$f"
-                  git add -- "$f"
-                else
-                  echo "  drop (removed upstream): $f"
-                  git rm -q -- "$f"
-                fi
-              done < <(git diff --name-only --diff-filter=U)
-              git commit --no-edit
-            fi
-          fi
+          # 上游源码已经 checkout 到工作区根；fork 里只取这几样覆盖进去
+          cp -v fork-overlay/configs/pt1500-h01-plugins.config configs/
+          mkdir -p patches/ddns-scripts
+          cp -v fork-overlay/patches/ddns-scripts/*.patch patches/ddns-scripts/
+          rm -rf package/luci-app-homeproxy
+          cp -a fork-overlay/package/luci-app-homeproxy package/
+          # 让 git/feeds 忽略叠加层目录，避免被当成源码包扫描
+          grep -qx 'fork-overlay/' .git/info/exclude 2>/dev/null || echo 'fork-overlay/' >> .git/info/exclude
           echo "--- build source ---"
-          git log -1 --format='HEAD %h %ci %s'
-          git log -1 --format="UPSTREAM %h %ci %s" "upstream/${UPSTREAM_REF}"
+          git log -1 --format='UPSTREAM %h %ci %s'
+          git status --short | head -20
           {
             echo "head=$(git rev-parse --short HEAD)"
-            echo "upstream=$(git log -1 --format='%h' "upstream/${UPSTREAM_REF}")"
-            echo "upstream_ref=${UPSTREAM_REF}"
+            echo "upstream=$(git rev-parse --short HEAD)"
+            echo "upstream_ref=${{ inputs.upstream_ref || 'main' }}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Resolve version
