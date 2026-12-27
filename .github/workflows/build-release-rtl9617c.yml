@@ -224,8 +224,6 @@ jobs:
             CONFIG_PACKAGE_dae-geosite \
             CONFIG_PACKAGE_luci-app-dae \
             CONFIG_PACKAGE_luci-i18n-daeuniverse-zh-cn \
-            CONFIG_PACKAGE_honk \
-            CONFIG_PACKAGE_luci-app-honk \
             CONFIG_PACKAGE_v2ray-geoip \
             CONFIG_PACKAGE_v2ray-geosite \
             CONFIG_PACKAGE_kmod-sched-bpf \
@@ -250,6 +248,12 @@ jobs:
             CONFIG_PACKAGE_luci-theme-openonu \
             CONFIG_PACKAGE_luci-ssl ; do
             grep -q "^${sym}=y$" .config || { echo "::error::配置未生效: ${sym}"; fail=1; }
+          done
+          # honk 以 =m 编译成 .apk（21 MiB，塞不进 48 MiB FIT 窗口），dae 仍在镜像里
+          for sym in \
+            CONFIG_PACKAGE_honk \
+            CONFIG_PACKAGE_luci-app-honk ; do
+            grep -qE "^${sym}=[ym]$" .config || { echo "::error::配置未生效: ${sym}"; fail=1; }
           done
           for sym in \
             CONFIG_PACKAGE_adguardhome \
@@ -310,13 +314,19 @@ jobs:
           grep -q "initrd-1" release_out/*initramfs-recovery.itb || { echo "::error::recovery.itb 缺少独立 initrd-1"; exit 1; }
           # 所有 .itb 必须小于 U-Boot 48MiB 窗口（0x05000000 -> 0x08000000）
           for f in release_out/*.itb; do s=$(stat -c%s "$f"); echo "$f $s bytes"; [ "$s" -lt 50331648 ] || { echo "::error::$f 超过 48MiB 窗口"; exit 1; }; done
-          sha256sum release_out/*.itb
+          # honk / luci-app-honk 是 =m 的 .apk（dae 本体已在镜像里），一并发布方便一键安装
+          find bin/packages -maxdepth 3 -type f \( -name 'honk-*.apk' -o -name 'luci-app-honk-*.apk' \) \
+            -exec cp -v {} release_out/ \; || true
+          ls -lh release_out/
+          sha256sum release_out/*.itb release_out/*.apk 2>/dev/null || sha256sum release_out/*.itb
 
       - name: Upload .itb firmware artifacts
         uses: actions/upload-artifact@v6
         with:
           name: openonu-rtl9617c-youhua_pt1500_h01_2p5g
-          path: release_out/*.itb
+          path: |
+            release_out/*.itb
+            release_out/*.apk
           if-no-files-found: error
           retention-days: 7
 
@@ -337,7 +347,7 @@ jobs:
       - name: Generate SHA256SUMS
         working-directory: release_assets
         run: |
-          sha256sum *.itb > SHA256SUMS.txt
+          sha256sum *.itb *.apk > SHA256SUMS.txt 2>/dev/null || sha256sum *.itb > SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt
 
@@ -349,6 +359,7 @@ jobs:
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
+          shopt -s nullglob
           TAG="${INPUT_TAG:-$VERSION}"
           # 同一个 tag 重跑会覆盖资产，导致 tag 与产物 commit 对不上 —— 已存在就加 run 号
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -369,6 +380,7 @@ jobs:
           args=(
             "$TAG"
             release_assets/*.itb
+            release_assets/*.apk
             release_assets/SHA256SUMS.txt
             --repo "$GITHUB_REPOSITORY"
             --target "$GITHUB_SHA"
