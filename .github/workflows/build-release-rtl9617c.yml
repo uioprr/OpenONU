@@ -58,7 +58,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           path: fork-overlay
-          fetch-depth: 1
+          fetch-depth: 0
 
       - name: Apply fork overlay
         id: sync
@@ -150,12 +150,12 @@ jobs:
           BUILD_VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          # fwupdate 用 revision（r<提交数>-<hash>）判断新旧；浅克隆/缺基提交时 getver.sh 会给出
-          # r0-xxx，这里回退到「全历史提交数-短 hash」，保证单调递增且符合 fwupdate 的格式
-          REV="$(bash scripts/getver.sh 2>/dev/null || true)"
-          if ! printf '%s\n' "$REV" | grep -qE '^r[1-9][0-9]*(\+[0-9]+)?-[0-9a-f]+$'; then
-            REV="r$(git rev-list --count HEAD)-$(git rev-parse --short=10 HEAD)"
-          fi
+          # fwupdate 只比较 revision 里 r 后面的数字：数字更大才算“有更新”，数字相同 hash 不同只算 “different”。
+          # getver.sh 在有上游 remote 时会把数字算成 merge-base 的提交数，两个不同构建可能撞成同一个数（r72 撞过），
+          # 所以这里自己算：上游全历史提交数 + fork 提交数（改一次配置 fork 就 +1），保证单调递增。
+          UP_COUNT="$(git rev-list --count HEAD)"
+          FORK_COUNT="$(git -C fork-overlay rev-list --count HEAD)"
+          REV="r$((UP_COUNT + FORK_COUNT))-$(git rev-parse --short=6 HEAD)$(git -C fork-overlay rev-parse --short=4 HEAD)"
           if ! printf '%s\n' "$REV" | grep -qE '^r[1-9][0-9]*(\+[0-9]+)?-[0-9a-f]+$'; then
             echo "::error::无法得到合法的 revision: $REV"; exit 1
           fi
