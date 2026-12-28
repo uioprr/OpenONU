@@ -206,9 +206,6 @@ jobs:
             CONFIG_PACKAGE_smartdns \
             CONFIG_PACKAGE_luci-app-smartdns \
             CONFIG_PACKAGE_luci-i18n-smartdns-zh-cn \
-            CONFIG_PACKAGE_sqm-scripts \
-            CONFIG_PACKAGE_luci-app-sqm \
-            CONFIG_PACKAGE_kmod-ifb \
             CONFIG_PACKAGE_ddns-scripts \
             CONFIG_PACKAGE_ddns-scripts-services \
             CONFIG_PACKAGE_ddns-scripts-cloudflare \
@@ -226,7 +223,6 @@ jobs:
             CONFIG_PACKAGE_wireguard-tools \
             CONFIG_PACKAGE_luci-app-upnp \
             CONFIG_PACKAGE_kmod-tcp-bbr \
-            CONFIG_PACKAGE_kmod-sched-cake \
             CONFIG_PACKAGE_rtl9617c-pon-control \
             CONFIG_PACKAGE_rtl9617c-pe-offload \
             CONFIG_PACKAGE_luci-app-rtl9617c-pon \
@@ -256,7 +252,16 @@ jobs:
             CONFIG_PACKAGE_samba4-server \
             CONFIG_PACKAGE_luci-app-samba4 \
             CONFIG_PACKAGE_luci-app-ttyd \
-            CONFIG_PACKAGE_ruby ; do
+            CONFIG_PACKAGE_ruby \
+            CONFIG_PACKAGE_sqm-scripts \
+            CONFIG_PACKAGE_luci-app-sqm \
+            CONFIG_PACKAGE_kmod-ifb \
+            CONFIG_PACKAGE_kmod-sched-cake \
+            CONFIG_PACKAGE_kmod-usb3 \
+            CONFIG_PACKAGE_kmod-usb-storage \
+            CONFIG_PACKAGE_usbutils \
+            CONFIG_PACKAGE_block-mount \
+            CONFIG_PACKAGE_samba4-server ; do
             grep -q "^${sym}=y$" .config && { echo "::error::应当关闭却仍启用: ${sym}"; fail=1; }
           done
           test "$fail" = "0"
@@ -352,9 +357,9 @@ jobs:
           - **Device**: Youhua PT1500-H01 2.5G (RTL9617C, \`youhua_pt1500_h01_2p5g\`)
           - **Config**: \`configs/rtl9617c.config\` + \`configs/pt1500-h01-plugins.config\`（对齐 ZWRT 3e3386f / rtl9617c-immortalwrt 66895b8）
           - **Plugins**: HomeProxy (sing-box 1.14) + zh-cn, SmartDNS (+LuCI), WireGuard (+luci-proto-wireguard),
-            DDNS (ddns-scripts + Cloudflare + luci-app-ddns，含 IPFILE 同步补丁), UPnP, SQM (CAKE),
+            DDNS (ddns-scripts + Cloudflare + luci-app-ddns，含 IPFILE 同步补丁), UPnP, 硬件流控 qos-v2,
             fwupdate + luci-app-fwupdate, openssh-sftp-server, zh-Hans LuCI + luci-theme-openonu
-          - **Removed**: OpenClash, dae/honk (eBPF), xray-core, tailscale, AdGuard Home (core + lite), ddns-go, samba4, ttyd, ruby
+          - **Removed**: OpenClash, dae/honk (eBPF), xray-core, tailscale, AdGuard Home (core + lite), ddns-go, SQM (CAKE/fq_codel), USB/存储（本机无 USB 口）, samba4/wsdd2/hd-idle, ttyd, ruby
           - **Format**: SquashFS FIT \`.itb\` (sysupgrade) + initramfs-recovery
           - Verify \`SHA256SUMS.txt\` before flashing.
           NOTES
