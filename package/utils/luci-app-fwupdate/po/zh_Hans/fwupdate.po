@@ -57,6 +57,22 @@ msgstr "正在校验 SHA-256…"
 msgid "Checking the image…"
 msgstr "正在检查镜像…"
 
+#: htdocs/luci-static/resources/view/system/fwupdate.js:205
+msgid "Device model"
+msgstr "设备机型"
+
+#: htdocs/luci-static/resources/view/system/fwupdate.js:278
+msgid "Device identifier"
+msgstr "机型标识"
+
+#: htdocs/luci-static/resources/view/system/fwupdate.js:279
+msgid ""
+"Device token used in firmware image names, e.g. youhua_pt1500_h01_2p5g. "
+"Leave empty to auto-detect from /tmp/sysinfo/board_name."
+msgstr ""
+"固件镜像文件名里的机型标识，例如 youhua_pt1500_h01_2p5g。留空时根据 "
+"/tmp/sysinfo/board_name 自动识别。"
+
 #: htdocs/luci-static/resources/view/status/include/05_fwupdate.js:69
 #: htdocs/luci-static/resources/view/system/fwupdate.js:234
 msgid "Do not remind me of this version"
