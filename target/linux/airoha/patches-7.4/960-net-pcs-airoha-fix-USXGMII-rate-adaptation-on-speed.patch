@@ -12,10 +12,10 @@ Move the USXGMII rate adaptation block out of the forced-mode-only branch
 so it runs regardless of the negotiation mode.
 
 (ported from orangeyoo/XG2010G-AN7581-OpenWrt-iStoreOS-10G-PON, rebased
-onto OpenONU Linux 7.4)
+onto OpenONU Linux 7.4 patches-7.4 order)
 --- a/drivers/net/pcs/airoha/pcs-airoha-common.c
 +++ b/drivers/net/pcs/airoha/pcs-airoha-common.c
-@@ -986,63 +986,71 @@
+@@ -1025,63 +1025,71 @@
  	maps = &priv->maps[port->index];
  	data = priv->data;
  

@@ -14,18 +14,18 @@ its USXGMII AN word and lan1 drops down within 1s and stays stuck.
    link loss and re-runs USXGMII AN.
 
 (ported from orangeyoo/XG2010G-AN7581-OpenWrt-iStoreOS-10G-PON, rebased
-onto OpenONU Linux 7.4)
+onto OpenONU Linux 7.4 patches-7.4 order)
 --- a/drivers/net/pcs/airoha/pcs-airoha-common.c
 +++ b/drivers/net/pcs/airoha/pcs-airoha-common.c
-@@ -753,6 +753,7 @@
+@@ -784,6 +784,7 @@
  		if (ret)
- 			return ret;
+ 			return airoha_pcs_config_failed(port, ret);
  		priv->needs_full_init[index] = true;
 +		priv->link_speed[index] = 0;
  	}
  
  	/* Set final configuration for various modes */
-@@ -1127,6 +1128,9 @@
+@@ -1166,6 +1167,9 @@
  		}
  	}
  
@@ -37,7 +37,7 @@ onto OpenONU Linux 7.4)
  
 --- a/drivers/net/pcs/airoha/pcs-airoha.h
 +++ b/drivers/net/pcs/airoha/pcs-airoha.h
-@@ -1668,6 +1668,9 @@
+@@ -1670,6 +1670,9 @@
  
  	bool manual_rx_calib;
  	bool needs_full_init[2];
@@ -72,7 +72,7 @@ onto OpenONU Linux 7.4)
  
 -		usleep_range(100, 200);
 +		/* Hold reset long enough (>35ms) for the peer PHY (RTL8261N)
-+		 * SerDes to detect link loss and re-run USXGMII in-band AN
++		 * SerDes to detect SerDes link loss and re-run USXGMII in-band AN
 +		 * once reset is released; 100-200us left AN stuck with lpa=0.
 +		 */
 +		msleep(80);
