@@ -199,7 +199,7 @@ jobs:
           echo "=== Device / target ==="
           grep -E "^CONFIG_TARGET_(airoha|MULTI_PROFILE|PER_DEVICE_ROOTFS|DEVICE_airoha_an7581_DEVICE_gemtek_xg2010g|LINUX_7_4)=" .config || true
           echo "=== Plugin symbols ==="
-          grep -E "^CONFIG_PACKAGE_(sing-box|luci-app-homeproxy|smartdns|luci-app-smartdns|ddns-scripts|luci-app-ddns|openssh-sftp-server|kmod-wireguard|luci-app-upnp|kmod-inet-diag|kmod-netlink-diag|dae|honk|vmlinux-btf|luci-app-openclash|tailscale|ddns-go|samba4-server)=\" .config || true
+          grep -E "^CONFIG_PACKAGE_(sing-box|luci-app-homeproxy|smartdns|luci-app-smartdns|ddns-scripts|luci-app-ddns|openssh-sftp-server|kmod-wireguard|luci-app-upnp|kmod-inet-diag|kmod-netlink-diag|dae|honk|vmlinux-btf|luci-app-openclash|tailscale|ddns-go|samba4-server)=" .config || true
 
           # 硬校验：kconfig 对选不上的包是静默丢弃，不报错，这里必须提前炸
           fail=0
