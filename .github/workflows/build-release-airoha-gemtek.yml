@@ -1,0 +1,387 @@
+name: Build OpenONU Gemtek XG2010G (AN7581, HomeProxy + dae/honk 插件集)
+
+# 配置 = configs/common.config + configs/kernel-7.4.config + configs/pt1500-h01-plugins.config（同一套插件集）
+# 插件集对齐 uioprr/ZWRT（3e3386f）与 uioprr/rtl9617c-immortalwrt（66895b8）：
+#   HomeProxy(sing-box) + SmartDNS + WireGuard + DDNS(ddns-scripts/Cloudflare)
+#   + UPnP + SQM + openssh-sftp-server + 中文界面；
+#   编入上游 7.4 Final 的 eBPF 代理栈 dae（镜像内）+ honk（=m .apk）；
+#   已去掉 OpenClash / xray / tailscale / AdGuard Home / ddns-go / samba4 等。
+# 只编一台设备：Gemtek XG2010G（AN7581，target airoha/an7581，gemtek_xg2010g）。
+# luci-app-homeproxy 不在 OpenWrt luci feed 里，从 immortalwrt/luci 拷进 package/。
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag / 固件版本号（留空=当天日期-gemtek-xg2010g-plugins）'
+        required: false
+        default: ''
+        type: string
+      prerelease:
+        description: 'Mark as prerelease'
+        required: true
+        default: true
+        type: boolean
+      upstream_ref:
+        description: '上游同步分支（默认 main）'
+        required: false
+        default: 'main'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openonu-airoha-gemtek-${{ inputs.tag || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build gemtek_xg2010g (AN7581, Linux 7.4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      revision: ${{ steps.fwver.outputs.revision }}
+
+    steps:
+      # 直接拉上游最新源码编译；本 fork 只提供「叠加层」（插件配置 + homeproxy 包 + ddns 补丁），
+      # 不再做 git merge，避免与上游冲突，也保证每次都是上游最新
+      - name: Checkout upstream source
+        uses: actions/checkout@v6
+        with:
+          repository: OpenONU/OpenONU
+          ref: ${{ inputs.upstream_ref || 'main' }}
+          fetch-depth: 0
+
+      - name: Checkout fork overlay
+        uses: actions/checkout@v6
+        with:
+          path: fork-overlay
+          fetch-depth: 0
+
+      - name: Apply fork overlay
+        id: sync
+        run: |
+          set -euo pipefail
+          # 上游源码已经 checkout 到工作区根；fork 里只取这几样覆盖进去
+          cp -v fork-overlay/configs/*.config configs/
+          mkdir -p patches/ddns-scripts
+          cp -v fork-overlay/patches/ddns-scripts/*.patch patches/ddns-scripts/
+          rm -rf package/luci-app-homeproxy
+          cp -a fork-overlay/package/luci-app-homeproxy package/
+          # fwupdate / luci-app-fwupdate 上游没有，也在 fork 里 vendor（含 rpcd 插件、设备感知补丁）
+          mkdir -p package/utils
+          rm -rf package/utils/fwupdate package/utils/luci-app-fwupdate
+          cp -a fork-overlay/package/utils/fwupdate fork-overlay/package/utils/luci-app-fwupdate package/utils/
+          # 让 git/feeds 忽略叠加层目录，避免被当成源码包扫描
+          grep -qx 'fork-overlay/' .git/info/exclude 2>/dev/null || echo 'fork-overlay/' >> .git/info/exclude
+          echo "--- build source ---"
+          git log -1 --format='UPSTREAM %h %ci %s'
+          git status --short | head -20
+          {
+            echo "head=$(git rev-parse --short HEAD)"
+            echo "upstream=$(git rev-parse --short HEAD)"
+            echo "upstream_ref=${{ inputs.upstream_ref || 'main' }}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Resolve version
+        id: ver
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          V="$INPUT_TAG"
+          if [ -z "$V" ]; then
+            V="$(TZ=Asia/Shanghai date +%Y%m%d)-gemtek-xg2010g-plugins"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Build version: $V"
+
+      - name: Free disk space on runner
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/powershell \
+            /usr/local/share/chromium
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Install build dependencies (OpenWrt + Clang/LLVM + BTF)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang llvm lld dwarves flex bison g++ gawk gettext git \
+            libncurses-dev libssl-dev libelf-dev libdw-dev libzstd-dev zlib1g-dev \
+            python3-dev python3-setuptools python3-pyelftools swig rsync unzip \
+            wget curl file time xsltproc zstd xz-utils cmake ninja-build pkg-config \
+            cpio bc kmod libgnutls28-dev uuid-dev
+          clang --version
+          pahole --version || true
+
+      - name: Update, patch, and install feeds
+        run: |
+          set -euo pipefail
+          # 新插件集不用 OpenClash（改 HomeProxy/sing-box），去掉 openclash feed 省克隆时间
+          sed -i '/openclash/d' feeds.conf.default
+          ./scripts/feeds update -a
+          # RTL9617C 必须打 feeds 补丁：rtl9617c-pe/dpi 的 Linux 7.4 API 适配、
+          # openwrt-fttr / rtl9617c-pon-control 的 Rust 工具链接线等
+          python3 scripts/patch-feeds.py --strict
+          ./scripts/feeds update -i
+          ./scripts/feeds install -a
+          # ddns-scripts：更新成功后把新 IP 同步进 LuCI 的 IPFILE（对齐 ZWRT / rtl9617c-immortalwrt）
+          git -C feeds/packages apply "$GITHUB_WORKSPACE/patches/ddns-scripts/0001-dynamic_dns_updater-sync-ipfile.patch"
+          grep -n 'sync registered IP' feeds/packages/net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_updater.sh
+          # 摘掉 feed 里的官方 adguardhome，避免被其它包的依赖拖进镜像
+          rm -rf package/feeds/packages/net/adguardhome
+          # Prevent rust/host bootstrap panic when CI=true on GitHub Actions
+          if [ -f feeds/packages/lang/rust/Makefile ]; then
+            sed -i 's/download-ci-llvm=true/download-ci-llvm=if-unchanged/g' feeds/packages/lang/rust/Makefile
+          fi
+
+      - name: Set firmware version
+        id: fwver
+        env:
+          BUILD_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          # fwupdate 只比较 revision 里 r 后面的数字：数字更大才算“有更新”，数字相同 hash 不同只算 “different”。
+          # getver.sh 在有上游 remote 时会把数字算成 merge-base 的提交数，两个不同构建可能撞成同一个数（r72 撞过），
+          # 所以这里自己算：上游全历史提交数 + fork 提交数（改一次配置 fork 就 +1），保证单调递增。
+          UP_COUNT="$(git rev-list --count HEAD)"
+          FORK_COUNT="$(git -C fork-overlay rev-list --count HEAD)"
+          REV="r$((UP_COUNT + FORK_COUNT))-$(git rev-parse --short=6 HEAD)$(git -C fork-overlay rev-parse --short=4 HEAD)"
+          if ! printf '%s\n' "$REV" | grep -qE '^r[1-9][0-9]*(\+[0-9]+)?-[0-9a-f]+$'; then
+            echo "::error::无法得到合法的 revision: $REV"; exit 1
+          fi
+          echo "revision=$REV" >> "$GITHUB_OUTPUT"
+          printf '\n# CI: 固件版本号取自 release tag / 构建日期\nVERSION_NUMBER:=%s\nVERSION_CODE:=%s\n' \
+            "$BUILD_VERSION" "$BUILD_VERSION" >> include/version.mk
+          # scripts/getver.sh 优先读仓库根的 version 文件（try_version），写它才能真正把
+          # DISTRIB_REVISION 定成 fwupdate 认识的 rN-hash（只改 version.mk 的 REVISION 不生效）
+          printf '%s\n' "$REV" > version
+          echo "version file: $(cat version)"
+          tail -n 4 include/version.mk
+
+      - name: Configure airoha/an7581 (Gemtek XG2010G)
+        run: |
+          set -euo pipefail
+
+          # 跳过 U-Boot / TFA 产物（与上游 fleet 流程一致，省 15-20 分钟）
+          sed -i '/^[[:space:]]*ARTIFACT\//d; /^[[:space:]]*ARTIFACTS[[:space:]]*:=/d' \
+            target/linux/airoha/image/an7581.mk
+
+          {
+            echo "CONFIG_TARGET_airoha=y"
+            echo "CONFIG_TARGET_airoha_an7581=y"
+            echo "CONFIG_TARGET_MULTI_PROFILE=y"
+            echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"
+            echo "CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_gemtek_xg2010g=y"
+            echo 'CONFIG_TARGET_DEVICE_PACKAGES_airoha_an7581_DEVICE_gemtek_xg2010g=""'
+            echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y"
+            echo "CONFIG_TARGET_ROOTFS_SQUASHFS=y"
+            cat configs/common.config
+            cat configs/kernel-7.4.config
+            cat configs/pt1500-h01-plugins.config
+          } > .config
+
+          make defconfig
+
+          # 关掉 U-Boot / TFA 包，保留 uboot-envtools
+          sed -i -E 's/^(CONFIG_PACKAGE_(uboot-airoha|arm-trusted-firmware|trusted-firmware-a)[^=]*)=.*/# \1 is not set/' .config
+          make defconfig
+
+          echo "=== Device / target ==="
+          grep -E "^CONFIG_TARGET_(airoha|MULTI_PROFILE|PER_DEVICE_ROOTFS|DEVICE_airoha_an7581_DEVICE_gemtek_xg2010g|LINUX_7_4)=" .config || true
+          echo "=== Plugin symbols ==="
+          grep -E "^CONFIG_PACKAGE_(sing-box|luci-app-homeproxy|smartdns|luci-app-smartdns|ddns-scripts|luci-app-ddns|openssh-sftp-server|kmod-wireguard|luci-app-upnp|kmod-inet-diag|kmod-netlink-diag|dae|honk|vmlinux-btf|luci-app-openclash|tailscale|ddns-go|samba4-server)=\" .config || true
+
+          # 硬校验：kconfig 对选不上的包是静默丢弃，不报错，这里必须提前炸
+          fail=0
+          for sym in \
+            CONFIG_TARGET_MULTI_PROFILE \
+            CONFIG_TARGET_PER_DEVICE_ROOTFS \
+            CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_gemtek_xg2010g \
+            CONFIG_LINUX_7_4 \
+            CONFIG_PACKAGE_sing-box \
+            CONFIG_PACKAGE_luci-app-homeproxy \
+            CONFIG_PACKAGE_luci-i18n-homeproxy-zh-cn \
+            CONFIG_PACKAGE_smartdns \
+            CONFIG_PACKAGE_luci-app-smartdns \
+            CONFIG_PACKAGE_luci-i18n-smartdns-zh-cn \
+            CONFIG_PACKAGE_ddns-scripts \
+            CONFIG_PACKAGE_ddns-scripts-services \
+            CONFIG_PACKAGE_ddns-scripts-cloudflare \
+            CONFIG_PACKAGE_luci-app-ddns \
+            CONFIG_PACKAGE_luci-i18n-ddns-zh-cn \
+            CONFIG_PACKAGE_openssh-sftp-server \
+            CONFIG_PACKAGE_fwupdate \
+            CONFIG_PACKAGE_luci-app-fwupdate \
+            CONFIG_PACKAGE_luci-i18n-fwupdate-zh-cn \
+            CONFIG_PACKAGE_vmlinux-btf \
+            CONFIG_PACKAGE_dae \
+            CONFIG_PACKAGE_luci-app-dae \
+            CONFIG_PACKAGE_dae-geoip \
+            CONFIG_PACKAGE_dae-geosite \
+            CONFIG_PACKAGE_luci-i18n-daeuniverse-zh-cn \
+            CONFIG_PACKAGE_v2ray-geoip \
+            CONFIG_PACKAGE_v2ray-geosite \
+            CONFIG_PACKAGE_kmod-sched-bpf \
+            CONFIG_PACKAGE_kmod-xdp-sockets-diag \
+            CONFIG_PACKAGE_kmod-inet-diag \
+            CONFIG_PACKAGE_kmod-netlink-diag \
+            CONFIG_PACKAGE_kmod-wireguard \
+            CONFIG_PACKAGE_luci-proto-wireguard \
+            CONFIG_PACKAGE_wireguard-tools \
+            CONFIG_PACKAGE_luci-app-upnp \
+            CONFIG_PACKAGE_luci-ssl ; do
+            grep -q "^${sym}=y$" .config || { echo "::error::配置未生效: ${sym}"; fail=1; }
+          done
+          # honk 以 =m 编译成 .apk
+          for sym in \
+            CONFIG_PACKAGE_honk \
+            CONFIG_PACKAGE_luci-app-honk ; do
+            grep -qE "^${sym}=[ym]$" .config || { echo "::error::配置未生效: ${sym}"; fail=1; }
+          done
+          for sym in \
+            CONFIG_PACKAGE_adguardhome \
+            CONFIG_PACKAGE_luci-app-adguardhome \
+            CONFIG_PACKAGE_luci-app-adguardhome-lite \
+            CONFIG_PACKAGE_luci-app-openclash \
+            CONFIG_PACKAGE_xray-core \
+            CONFIG_PACKAGE_tailscale \
+            CONFIG_PACKAGE_ddns-go \
+            CONFIG_PACKAGE_luci-app-ddns-go \
+            CONFIG_PACKAGE_samba4-server \
+            CONFIG_PACKAGE_luci-app-samba4 \
+            CONFIG_PACKAGE_luci-app-ttyd \
+            CONFIG_PACKAGE_ruby \
+            CONFIG_PACKAGE_sqm-scripts \
+            CONFIG_PACKAGE_luci-app-sqm \
+            CONFIG_PACKAGE_kmod-ifb \
+            CONFIG_PACKAGE_kmod-sched-cake \
+            CONFIG_PACKAGE_kmod-usb3 \
+            CONFIG_PACKAGE_kmod-usb-storage \
+            CONFIG_PACKAGE_usbutils \
+            CONFIG_PACKAGE_block-mount ; do
+            grep -q "^${sym}=y$" .config && { echo "::error::应当关闭却仍启用: ${sym}"; fail=1; }
+          done
+          test "$fail" = "0"
+
+      - name: Download source packages
+        run: |
+          set -o pipefail
+          ok=0
+          for i in 1 2 3; do
+            if make download -j8; then ok=1; break; fi
+            echo "::warning::make download 第 $i 轮失败，30 秒后重试"
+            sleep 30
+          done
+          if [ "$ok" != "1" ]; then make download -j1 V=s; fi
+          find dl -size -1024c -exec ls -l {} \;
+
+      - name: Compile firmware (Linux 7.4)
+        run: |
+          set -o pipefail
+          if ! env -u CI -u GITHUB_ACTIONS make -j"$(nproc)" 2>&1 | tee build.log; then
+            pkg="$(grep -oE 'package/[^ ]+ failed to build' build.log | head -1 | cut -d' ' -f1)"
+            echo "::error::并行编译失败，失败包: ${pkg:-unknown}"
+            if [ -n "$pkg" ]; then
+              env -u CI -u GITHUB_ACTIONS make -C "$pkg" V=s 2>&1 | tail -120
+            fi
+            exit 1
+          fi
+          df -h
+
+      - name: Collect .itb firmware images
+        run: |
+          set -euo pipefail
+          mkdir -p release_out
+          ls -lh bin/targets/airoha/an7581/ || true
+          find bin/targets/airoha/an7581 -maxdepth 1 -type f \
+            -name "*gemtek_xg2010g*.itb" -exec cp -v {} release_out/ \;
+          # fwupdate 只认 openonu-<device>-<revision>-squashfs-sysupgrade.itb
+          REV="${{ steps.fwver.outputs.revision }}"
+          sysimg="$(ls release_out/*gemtek_xg2010g-squashfs-sysupgrade.itb | head -n 1)"
+          mv -v "$sysimg" "release_out/openonu-gemtek_xg2010g-${REV}-squashfs-sysupgrade.itb"
+          # honk / luci-app-honk 是 =m 的 .apk，一并发布
+          find bin/packages -maxdepth 3 -type f \( -name 'honk-*.apk' -o -name 'luci-app-honk-*.apk' \) \
+            -exec cp -v {} release_out/ \; || true
+          ls -lh release_out/
+          test -n "$(ls -A release_out/*.itb 2>/dev/null)"
+          sha256sum release_out/*.itb release_out/*.apk 2>/dev/null || sha256sum release_out/*.itb
+
+      - name: Upload .itb firmware artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: openonu-airoha-an7581-gemtek_xg2010g
+          path: |
+            release_out/*.itb
+            release_out/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download built .itb firmware
+        uses: actions/download-artifact@v6
+        with:
+          pattern: openonu-airoha-an7581-*
+          path: release_assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release_assets
+        run: |
+          sha256sum *.itb *.apk > SHA256SUMS.txt 2>/dev/null || sha256sum *.itb > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          TAG="${INPUT_TAG:-$VERSION}"
+          # 同一个 tag 重跑会覆盖资产，导致 tag 与产物 commit 对不上 —— 已存在就加 run 号
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            TAG="${TAG}-r${GITHUB_RUN_NUMBER}"
+          fi
+          cat << NOTES > release_notes.md
+          ### OpenONU Gemtek XG2010G (AN7581) + HomeProxy/SmartDNS/dae/honk 插件集（Linux 7.4，FIT .itb）
+          - **Device**: Gemtek XG2010G (AN7581, \`gemtek_xg2010g\`)
+          - **Config**: \`configs/common.config\` + \`configs/kernel-7.4.config\` + \`configs/pt1500-h01-plugins.config\`
+          - **Plugins**: HomeProxy (sing-box 1.14) + zh-cn, dae 2.1.3 (+dae-geoip/geosite, luci-app-dae, vmlinux-btf, 进镜像),
+            honk + luci-app-honk（=m 的 .apk 随本 Release 发布，可在固件里安装）, SmartDNS (+LuCI), WireGuard (+luci-proto-wireguard),
+            DDNS (ddns-scripts + Cloudflare + luci-app-ddns，含 IPFILE 同步补丁), UPnP,
+            fwupdate + luci-app-fwupdate, openssh-sftp-server, zh-Hans LuCI
+          - **Removed**: OpenClash, xray-core, tailscale, AdGuard Home (core + lite), ddns-go, SQM (CAKE/fq_codel), samba4/wsdd2/hd-idle, ttyd, ruby
+          - **Format**: SquashFS FIT \`.itb\` (sysupgrade) + initramfs-recovery
+          - Verify \`SHA256SUMS.txt\` before flashing.
+          NOTES
+          args=(
+            "$TAG"
+            release_assets/*.itb
+            release_assets/*.apk
+            release_assets/SHA256SUMS.txt
+            --repo "$GITHUB_REPOSITORY"
+            --target "$GITHUB_SHA"
+            --title "OpenONU ${TAG} (Gemtek XG2010G AN7581 + HomeProxy/SmartDNS/dae/honk)"
+            --notes-file release_notes.md
+          )
+          if [ "$PRERELEASE" = "true" ]; then args+=(--prerelease); fi
+          gh release create "${args[@]}"
