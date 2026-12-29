@@ -215,6 +215,9 @@ jobs:
             CONFIG_PACKAGE_fwupdate \
             CONFIG_PACKAGE_luci-app-fwupdate \
             CONFIG_PACKAGE_luci-i18n-fwupdate-zh-cn \
+            CONFIG_PACKAGE_vmlinux-btf \
+            CONFIG_PACKAGE_dae \
+            CONFIG_PACKAGE_luci-app-dae \
             CONFIG_PACKAGE_dae-geoip \
             CONFIG_PACKAGE_dae-geosite \
             CONFIG_PACKAGE_luci-i18n-daeuniverse-zh-cn \
@@ -253,9 +256,6 @@ jobs:
             CONFIG_PACKAGE_luci-app-adguardhome \
             CONFIG_PACKAGE_luci-app-adguardhome-lite \
             CONFIG_PACKAGE_luci-app-openclash \
-            CONFIG_PACKAGE_vmlinux-btf \
-            CONFIG_PACKAGE_dae \
-            CONFIG_PACKAGE_luci-app-dae \
             CONFIG_PACKAGE_xray-core \
             CONFIG_PACKAGE_tailscale \
             CONFIG_PACKAGE_ddns-go \
