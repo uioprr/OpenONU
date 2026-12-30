@@ -4,7 +4,7 @@ name: Build OpenONU RTL9617C PT1500-H01 (HomeProxy + SmartDNS 插件集)
 # 插件集对齐 uioprr/ZWRT（3e3386f）与 uioprr/rtl9617c-immortalwrt（66895b8）：
 #   HomeProxy(sing-box) + SmartDNS + WireGuard + DDNS(ddns-scripts/Cloudflare)
 #   + UPnP + SQM + openssh-sftp-server + 中文界面；
-#   编入上游 7.4 Final 的 eBPF 代理栈 dae（镜像内）+ honk（=m .apk）；
+#   不集成 dae / honk（2026-12-30 起永久去掉）；
 #   已去掉 OpenClash / xray / tailscale / AdGuard Home / ddns-go / samba4 等。
 # 只编一台设备：Youhua PT1500-H01 2.5G（youhua_pt1500_h01_2p5g）。
 # luci-app-homeproxy 不在 OpenWrt luci feed 里，从 immortalwrt/luci 拷进 package/。
@@ -215,12 +215,6 @@ jobs:
             CONFIG_PACKAGE_fwupdate \
             CONFIG_PACKAGE_luci-app-fwupdate \
             CONFIG_PACKAGE_luci-i18n-fwupdate-zh-cn \
-            CONFIG_PACKAGE_vmlinux-btf \
-            CONFIG_PACKAGE_dae \
-            CONFIG_PACKAGE_luci-app-dae \
-            CONFIG_PACKAGE_dae-geoip \
-            CONFIG_PACKAGE_dae-geosite \
-            CONFIG_PACKAGE_luci-i18n-daeuniverse-zh-cn \
             CONFIG_PACKAGE_v2ray-geoip \
             CONFIG_PACKAGE_v2ray-geosite \
             CONFIG_PACKAGE_kmod-sched-bpf \
@@ -245,13 +239,16 @@ jobs:
             CONFIG_PACKAGE_luci-ssl ; do
             grep -q "^${sym}=y$" .config || { echo "::error::配置未生效: ${sym}"; fail=1; }
           done
-          # honk 以 =m 编译成 .apk（21.4 MiB，进镜像会超 48 MiB FIT 窗口）
           for sym in \
+            CONFIG_PACKAGE_dae \
+            CONFIG_PACKAGE_dae-geoip \
+            CONFIG_PACKAGE_dae-geosite \
+            CONFIG_PACKAGE_luci-app-dae \
+            CONFIG_PACKAGE_luci-i18n-daeuniverse-zh-cn \
+            CONFIG_PACKAGE_luci-lib-daeuniverse \
             CONFIG_PACKAGE_honk \
-            CONFIG_PACKAGE_luci-app-honk ; do
-            grep -qE "^${sym}=[ym]$" .config || { echo "::error::配置未生效: ${sym}"; fail=1; }
-          done
-          for sym in \
+            CONFIG_PACKAGE_luci-app-honk \
+            CONFIG_PACKAGE_vmlinux-btf \
             CONFIG_PACKAGE_adguardhome \
             CONFIG_PACKAGE_luci-app-adguardhome \
             CONFIG_PACKAGE_luci-app-adguardhome-lite \
@@ -273,7 +270,7 @@ jobs:
             CONFIG_PACKAGE_usbutils \
             CONFIG_PACKAGE_block-mount \
             CONFIG_PACKAGE_samba4-server ; do
-            grep -q "^${sym}=y$" .config && { echo "::error::应当关闭却仍启用: ${sym}"; fail=1; }
+            grep -qE "^${sym}=[ym]$" .config && { echo "::error::应当关闭却仍启用: ${sym}"; fail=1; }
           done
           test "$fail" = "0"
 
@@ -319,9 +316,6 @@ jobs:
           grep -q "initrd-1" release_out/*initramfs-recovery.itb || { echo "::error::recovery.itb 缺少独立 initrd-1"; exit 1; }
           # 所有 .itb 必须小于 U-Boot 48MiB 窗口（0x05000000 -> 0x08000000）
           for f in release_out/*.itb; do s=$(stat -c%s "$f"); echo "$f $s bytes"; [ "$s" -lt 50331648 ] || { echo "::error::$f 超过 48MiB 窗口"; exit 1; }; done
-          # honk / luci-app-honk 是 =m 的 .apk，一并发布
-          find bin/packages -maxdepth 3 -type f \( -name 'honk-*.apk' -o -name 'luci-app-honk-*.apk' \) \
-            -exec cp -v {} release_out/ \; || true
           ls -lh release_out/
           sha256sum release_out/*.itb release_out/*.apk 2>/dev/null || sha256sum release_out/*.itb
 
@@ -374,11 +368,10 @@ jobs:
           ### OpenONU RTL9617C + HomeProxy/SmartDNS 插件集（Linux 7.4 Final，SquashFS .itb）
           - **Device**: Youhua PT1500-H01 2.5G (RTL9617C, \`youhua_pt1500_h01_2p5g\`)
           - **Config**: \`configs/rtl9617c.config\` + \`configs/pt1500-h01-plugins.config\`（对齐 ZWRT 3e3386f / rtl9617c-immortalwrt 66895b8）
-          - **Plugins**: HomeProxy (sing-box 1.14) + zh-cn, dae 2.1.3 (+dae-geoip/geosite, luci-app-dae, vmlinux-btf, 进镜像),
-            honk + luci-app-honk（=m 的 .apk 随本 Release 发布，可在固件里安装）, SmartDNS (+LuCI), WireGuard (+luci-proto-wireguard),
+          - **Plugins**: HomeProxy (sing-box 1.14) + zh-cn, SmartDNS (+LuCI), WireGuard (+luci-proto-wireguard),
             DDNS (ddns-scripts + Cloudflare + luci-app-ddns，含 IPFILE 同步补丁), UPnP, 硬件流控 qos-v2,
             fwupdate + luci-app-fwupdate, openssh-sftp-server, zh-Hans LuCI + luci-theme-openonu
-          - **Removed**: OpenClash, xray-core, tailscale, AdGuard Home (core + lite), ddns-go, SQM (CAKE/fq_codel), USB/存储（本机无 USB 口）, samba4/wsdd2/hd-idle, ttyd, ruby
+          - **Removed**: OpenClash, xray-core, tailscale, AdGuard Home (core + lite), ddns-go, SQM (CAKE/fq_codel), USB/存储（本机无 USB 口）, samba4/wsdd2/hd-idle, ttyd, ruby, **dae/honk（2026-12-30 起不再集成）**
           - **Format**: SquashFS FIT \`.itb\` (sysupgrade) + initramfs-recovery
           - Verify \`SHA256SUMS.txt\` before flashing.
           NOTES

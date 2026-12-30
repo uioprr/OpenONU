@@ -68,6 +68,12 @@ jobs:
           cp -v fork-overlay/configs/*.config configs/
           mkdir -p patches/ddns-scripts
           cp -v fork-overlay/patches/ddns-scripts/*.patch patches/ddns-scripts/
+          # 10G USXGMII PCS 修复（960/961/9999-427，移植自 orangeyoo）——上游没有，从 fork 叠加进 airoha patches-7.4
+          mkdir -p target/linux/airoha/patches-7.4
+          cp -v fork-overlay/target/linux/airoha/patches-7.4/960-*.patch \
+                fork-overlay/target/linux/airoha/patches-7.4/961-*.patch \
+                fork-overlay/target/linux/airoha/patches-7.4/9999-427-*.patch \
+                target/linux/airoha/patches-7.4/
           rm -rf package/luci-app-homeproxy
           cp -a fork-overlay/package/luci-app-homeproxy package/
           # fwupdate / luci-app-fwupdate 上游没有，也在 fork 里 vendor（含 rpcd 插件、设备感知补丁）
@@ -293,6 +299,14 @@ jobs:
             exit 1
           fi
           df -h
+          # 确认 10G PCS 补丁真的被打进内核源码树（否则会静默无补丁）
+          f=$(ls build_dir/target-*/linux-airoha_an7581/linux-*/drivers/net/pcs/airoha/pcs-an7581.c 2>/dev/null | head -1)
+          echo "pcs-an7581.c = $f"
+          test -n "$f"
+          grep -q "speed_changed" "$f" || { echo "::error::10G PCS 补丁未生效（pcs-an7581.c 无 speed_changed）"; exit 1; }
+          grep -q "msleep(80)" "$f" || { echo "::error::10G PCS 补丁未生效（pcs-an7581.c 无 msleep(80)）"; exit 1; }
+          grep -q "needs_full_init" "$f" || { echo "::error::10G PCS 补丁未生效（pcs-an7581.c 无 needs_full_init）"; exit 1; }
+          echo "10G PCS patches verified in build tree"
 
       - name: Collect .itb firmware images
         run: |
