@@ -70,7 +70,9 @@ jobs:
           cp -v fork-overlay/patches/ddns-scripts/*.patch patches/ddns-scripts/
           # 10G USXGMII PCS 修复（960/961/9999-427，移植自 orangeyoo）——上游没有，从 fork 叠加进 airoha patches-7.4
           mkdir -p target/linux/airoha/patches-7.4
-          cp -v fork-overlay/target/linux/airoha/patches-7.4/960-*.patch \
+          cp -v fork-overlay/target/linux/airoha/patches-7.4/955-*.patch \
+                fork-overlay/target/linux/airoha/patches-7.4/748-*.patch \
+                fork-overlay/target/linux/airoha/patches-7.4/960-*.patch \
                 fork-overlay/target/linux/airoha/patches-7.4/961-*.patch \
                 fork-overlay/target/linux/airoha/patches-7.4/9999-427-*.patch \
                 target/linux/airoha/patches-7.4/
@@ -306,7 +308,12 @@ jobs:
           grep -q "speed_changed" "$f" || { echo "::error::10G PCS 补丁未生效（pcs-an7581.c 无 speed_changed）"; exit 1; }
           grep -q "msleep(80)" "$f" || { echo "::error::10G PCS 补丁未生效（pcs-an7581.c 无 msleep(80)）"; exit 1; }
           grep -q "needs_full_init" "$f" || { echo "::error::10G PCS 补丁未生效（pcs-an7581.c 无 needs_full_init）"; exit 1; }
-          echo "10G PCS patches verified in build tree"
+          # lan2（PCIe1 上的 10G）需要 PCS 把 PCIe SerDes 通道从 PCIe 控制器收回
+          grep -q "AIROHA_SCU_PCIC" "$(dirname "$f")/pcs-airoha-common.c" || { echo "::error::747 补丁未生效（pcs-airoha-common.c 无 AIROHA_SCU_PCIC）"; exit 1; }
+          # lan3（2.5G，USB1 SerDes 共享 HSGMII）需要 USB PHY 把 lane 切给以太网
+          u=$(ls build_dir/target-*/linux-airoha_an7581/linux-*/drivers/phy/airoha/phy-airoha-usb.c 2>/dev/null | head -1)
+          grep -q "HSGMII_SEL" "$u" && grep -q "PHY_MODE_ETHERNET" "$u" || { echo "::error::748 补丁未生效（phy-airoha-usb.c 无 HSGMII_SEL/PHY_MODE_ETHERNET）"; exit 1; }
+          echo "AIROHA patches verified in build tree (747/748/960/961/9999-427)"
 
       - name: Collect .itb firmware images
         run: |
